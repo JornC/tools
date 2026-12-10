@@ -167,10 +167,13 @@ laptop) and before it expires: create a new one, put it in place, check it with
 
 ## Updates
 
-Once a day the script downloads its own latest version from aerius/tools main on GitHub and compares
-it with itself. If they differ, it prints a warning on stderr and still runs. A copy you changed on
-purpose gets the same warning; ignore it then. The last check time is kept in
-`~/.cache/jira-api/last-update-check`.
+Each time it runs, the script downloads its own latest version from aerius/tools main on GitHub and
+compares it with itself. This happens in the background, next to the Jira call, so it rarely adds any
+wait. If GitHub has not answered within half a second after the Jira call, the script skips the check
+without a word. If the versions
+differ, it still runs, and tells the agent on stderr to ask you for an update. A copy you changed on
+purpose gets the same note; ignore it then. The request to GitHub carries nothing from Jira or your
+config.
 
 ## Allowed calls
 

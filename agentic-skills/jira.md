@@ -53,8 +53,8 @@ Then give a short summary of each issue:
 - For epic children, use `jira-api epic`, or `parent = AER-n` in a search.
 - For anything else, use the raw form `jira-api <path> [method] [body]`, with API v2 for issues (it
   gives the description as plain text). A body can be `@file` or `-` for stdin.
-- Once a day `jira-api` compares itself with the copy on aerius/tools main. If it warns that it
-  differs, pass that on to the user.
+- Each run, `jira-api` checks whether it is the latest version on aerius/tools main. If it says it
+  wants an update, pass that on to the user.
 
 ## Installation
 

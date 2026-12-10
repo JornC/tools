@@ -49,7 +49,7 @@ import re
 import stat
 import subprocess
 import sys
-import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -101,22 +101,33 @@ def is_other_key(value):
     return isinstance(value, str) and bool(ANY_KEY.fullmatch(value)) and not re.fullmatch(OWN_KEY, value)
 
 
-def check_upstream():
-    try:
-        cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-        stamp = Path(cache) / "jira-api" / "last-update-check"
-        if stamp.is_file() and time.time() - stamp.stat().st_mtime < 24 * 60 * 60:
-            return
-        stamp.parent.mkdir(parents=True, exist_ok=True)
-        stamp.touch()
-        with urllib.request.urlopen(UPSTREAM, timeout=5) as response:
-            upstream = response.read()
-    except OSError:
-        print("jira-api: could not compare this script with aerius/tools main", file=sys.stderr)
-        return
-    if upstream.replace(b"\r\n", b"\n") != Path(__file__).read_bytes().replace(b"\r\n", b"\n"):
-        print("jira-api: this script differs from aerius/tools main. Run git pull in your tools clone, "
-              "or ignore this if you changed it on purpose. (Checked once a day.)", file=sys.stderr)
+def start_update_check():
+    found = {}
+
+    def check():
+        try:
+            with urllib.request.urlopen(UPSTREAM, timeout=5) as response:
+                latest = response.read()
+            found["differs"] = latest.replace(b"\r\n", b"\n") != Path(__file__).read_bytes().replace(b"\r\n", b"\n")
+        except urllib.error.HTTPError as error:
+            found["error"] = error.code
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+
+    thread = threading.Thread(target=check, daemon=True)
+    thread.start()
+    return thread, found
+
+
+def report_update(thread, found):
+    thread.join(timeout=0.5)
+    if found.get("differs"):
+        print("jira-api: this script differs from the latest version on aerius/tools main. Tell the user it "
+              "wants an update: git pull in their tools clone. If they changed it on purpose, they can "
+              "ignore this.", file=sys.stderr)
+    elif "error" in found:
+        print(f"jira-api: could not check for a newer version on aerius/tools main (HTTP {found['error']})",
+              file=sys.stderr)
 
 
 def unquote(value):
@@ -432,18 +443,21 @@ def main(argv):
     if not args or args[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return
-    check_upstream()
+    update_check = start_update_check()
     command, rest = args[0], args[1:]
-    if command == "issue" and rest:
-        run_issue(rest)
-    elif command == "search" and len(rest) in (1, 2):
-        run_search(rest[0], parse_maximum(rest[1]) if len(rest) == 2 else 50)
-    elif command == "epic" and len(rest) == 1:
-        run_epic(rest[0])
-    elif command.startswith("/") and len(rest) <= 2:
-        run_raw(command, *rest)
-    else:
-        fail("unknown command or wrong number of arguments; run jira-api --help")
+    try:
+        if command == "issue" and rest:
+            run_issue(rest)
+        elif command == "search" and len(rest) in (1, 2):
+            run_search(rest[0], parse_maximum(rest[1]) if len(rest) == 2 else 50)
+        elif command == "epic" and len(rest) == 1:
+            run_epic(rest[0])
+        elif command.startswith("/") and len(rest) <= 2:
+            run_raw(command, *rest)
+        else:
+            fail("unknown command or wrong number of arguments; run jira-api --help")
+    finally:
+        report_update(*update_check)
 
 
 if __name__ == "__main__":
