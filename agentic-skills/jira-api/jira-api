@@ -11,29 +11,38 @@ The body is JSON: inline, @file to read it from a file, or - to read it from std
 
 Examples:
   jira-api issue AER-1234
-  jira-api search 'text ~ "deposition" AND status != Done ORDER BY updated DESC' 20
+  jira-api search 'text ~ "deposition" AND statusCategory != Done ORDER BY updated DESC' 20
+  jira-api search 'assignee = currentUser() AND status = "In Progress"'
   jira-api /rest/api/2/issue/AER-1234/comment POST '{"body": "Done."}'
   jira-api /rest/api/2/issue POST @ticket.json
-  jira-api /rest/api/2/myself
+
+Tips:
+  In JQL, currentUser() is you. Your accountId, for assigning: jira-api /rest/api/2/myself
+  "more": true means there are more results: narrow the JQL or raise max.
+  issue shows the last 5 comments; the full history is at /rest/api/2/issue/AER-n/changelog.
+  A new issue: {"fields": {"project": {"key": "AER"}, "issuetype": {"name": "Task"},
+    "summary": "...", "description": "...", "assignee": {"accountId": "..."}}}
 
 Allowed REST calls (everything else is refused):
-  GET   /rest/api/{2,3}/issue/AER-n, and sub paths such as /comment, /changelog, /transitions
+  GET   /rest/api/{2,3}/issue/AER-n, and /comment, /changelog, /transitions, /editmeta,
+        /remotelink, /watchers or /worklog under it
   PUT   /rest/api/{2,3}/issue/AER-n, /rest/api/{2,3}/issue/AER-n/assignee
   POST  /rest/api/{2,3}/issue/AER-n/comment, /rest/api/{2,3}/issue/AER-n/transitions
-  POST  /rest/api/{2,3}/issue (fields.project.key must be AER)
+  POST  /rest/api/{2,3}/issue (fields.project must be {"key": "AER"})
   GET   /rest/api/3/search/jql (limited to AER)
   GET   /rest/agile/1.0/epic/AER-n/issue
-  GET   /rest/api/{2,3}/project/AER, and sub paths such as /versions
+  GET   /rest/api/{2,3}/project/AER, and /versions, /components or /statuses under it
   GET   /rest/api/{2,3}/field, /issuetype, /myself, /priority, /status
 
 Use API v2 for issues: it gives the description as plain text. An issue outside AER shows up as
-{"hidden": "issue outside AER"}. People show up by first name; in raw output the accountId tells
-them apart. A refusal exits with 2, a Jira error with 1.
+{"hidden": "issue outside AER", "key": ...}: only its key, never its content. People show up by
+first name; in raw output the accountId tells them apart. A refusal exits with 2, an error with 1.
 
 Setup and the token: agentic-skills/jira-api/README.md in aerius/tools.
 """
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -52,21 +61,30 @@ ANY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
 DEFAULT_URL = "https://aerius.atlassian.net"
 UPSTREAM = "https://raw.githubusercontent.com/aerius/tools/main/agentic-skills/jira-api/jira-api"
 USER_FIELDS_DROPPED = ("emailAddress", "avatarUrls", "timeZone", "locale", "name", "key")
+LINK_FIELDS = ("project", "parent", "inwardIssue", "outwardIssue")
 LIST_FIELDS = "summary,status,assignee,issuetype,priority,updated"
 ISSUE_FIELDS = ("summary,description,status,assignee,reporter,priority,labels,issuetype,parent,"
                 "issuelinks,subtasks,fixVersions,created,updated,comment")
 COMMENTS_SHOWN = 5
 
 ROUTES = [
-    ("GET", rf"/rest/api/[23]/issue/{OWN_KEY}(/[a-z]+)?"),
+    ("GET", rf"/rest/api/[23]/issue/{OWN_KEY}(/(comment|changelog|transitions|editmeta|remotelink|watchers|worklog))?"),
     ("PUT", rf"/rest/api/[23]/issue/{OWN_KEY}(/assignee)?"),
     ("POST", rf"/rest/api/[23]/issue/{OWN_KEY}/(comment|transitions)"),
     ("POST", r"/rest/api/[23]/issue"),
     ("GET", r"/rest/api/3/search/jql"),
     ("GET", rf"/rest/agile/1\.0/epic/{OWN_KEY}/issue"),
-    ("GET", rf"/rest/api/[23]/project/{PROJECT}(/[a-z]+)?"),
+    ("GET", rf"/rest/api/[23]/project/{PROJECT}(/(versions|components|statuses))?"),
     ("GET", r"/rest/api/[23]/(field|issuetype|myself|priority|status)"),
 ]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def fail(message):
@@ -79,13 +97,18 @@ def refuse(reason):
     sys.exit(2)
 
 
+def is_other_key(value):
+    return isinstance(value, str) and bool(ANY_KEY.fullmatch(value)) and not re.fullmatch(OWN_KEY, value)
+
+
 def check_upstream():
-    stamp = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "jira-api" / "last-update-check"
-    if stamp.is_file() and time.time() - stamp.stat().st_mtime < 24 * 60 * 60:
-        return
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.touch()
     try:
+        cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+        stamp = Path(cache) / "jira-api" / "last-update-check"
+        if stamp.is_file() and time.time() - stamp.stat().st_mtime < 24 * 60 * 60:
+            return
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
         with urllib.request.urlopen(UPSTREAM, timeout=5) as response:
             upstream = response.read()
     except OSError:
@@ -96,32 +119,42 @@ def check_upstream():
               "or ignore this if you changed it on purpose. (Checked once a day.)", file=sys.stderr)
 
 
+def unquote(value):
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" and value[0] not in value[1:-1]:
+        return value[1:-1]
+    return value
+
+
 def read_config():
-    path = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "jira-api" / "config"
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "jira-api" / "config"
     if not path.is_file():
         fail(f"missing {path} (see the README)")
     # Windows has no owner-only mode bits; there the user profile folder keeps the file private.
     if os.name != "nt" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         fail(f"{path} must be private: chmod 600 {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        fail(f"{path} must be saved as UTF-8")
     config = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         name, sep, value = line.partition("=")
-        value = value.strip()
-        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
         if sep and not name.strip().startswith("#"):
-            config[name.strip()] = value
+            config[name.strip()] = unquote(value.strip())
     if not config.get("JIRA_EMAIL"):
         fail(f"JIRA_EMAIL is not set in {path}")
     if bool(config.get("JIRA_API_TOKEN")) == bool(config.get("JIRA_API_TOKEN_COMMAND")):
         fail(f"set either JIRA_API_TOKEN or JIRA_API_TOKEN_COMMAND in {path}")
-    return config
+    url = config.get("JIRA_URL", DEFAULT_URL).rstrip("/")
+    if not url.startswith("https://"):
+        fail("JIRA_URL must start with https://")
+    return {"url": url, "email": config["JIRA_EMAIL"], "token": read_token(config)}
 
 
 def read_token(config):
     if config.get("JIRA_API_TOKEN"):
         return config["JIRA_API_TOKEN"]
-    result = subprocess.run(config["JIRA_API_TOKEN_COMMAND"], shell=True, capture_output=True, text=True)
+    result = subprocess.run(config["JIRA_API_TOKEN_COMMAND"], shell=True, stdout=subprocess.PIPE, text=True)
     token = result.stdout.strip()
     if result.returncode or not token:
         fail(f"JIRA_API_TOKEN_COMMAND gave no token (exit code {result.returncode})")
@@ -137,9 +170,11 @@ def check_body(method, path, body):
     def walk(node):
         if isinstance(node, dict):
             key = node.get("key")
-            if isinstance(key, str) and ANY_KEY.fullmatch(key) and not re.fullmatch(OWN_KEY, key):
+            if isinstance(key, str) and is_other_key(key.upper()):
                 refuse(f"the body refers to {key}")
-            for value in node.values():
+            for name, value in node.items():
+                if name in LINK_FIELDS and isinstance(value, dict) and "key" not in value:
+                    refuse(f"{name} must be given by key")
                 walk(value)
         elif isinstance(node, list):
             for value in node:
@@ -149,14 +184,14 @@ def check_body(method, path, body):
         refuse("the body must be a JSON object")
     walk(body)
     if method == "POST" and re.fullmatch(r"/rest/api/[23]/issue", path):
-        project = body.get("fields", {}).get("project", {}).get("key")
-        if project != PROJECT:
-            refuse(f"new issues must set fields.project.key to {PROJECT}")
+        fields = body.get("fields")
+        if not isinstance(fields, dict) or fields.get("project") != {"key": PROJECT}:
+            refuse(f'new issues must set fields.project to {{"key": "{PROJECT}"}}')
 
 
-def check_parentheses(jql):
-    depth, quote, escaped = 0, None, False
-    for char in jql:
+def scope_jql(jql):
+    depth, quote, escaped, split = 0, None, False, len(jql)
+    for index, char in enumerate(jql):
         if escaped:
             escaped = False
         elif char == "\\":
@@ -169,15 +204,11 @@ def check_parentheses(jql):
             depth += 1 if char == "(" else -1
             if depth < 0:
                 break
+        elif depth == 0 and not jql[index - 1:index].isalnum() and re.match(r"order\s+by\b", jql[index:], re.I):
+            split = index
     if depth or quote:
         refuse("the JQL has unbalanced parentheses or quotes")
-
-
-def scope_jql(jql):
-    order = list(re.finditer(r"\border\s+by\b", jql, re.IGNORECASE))
-    split = order[-1].start() if order else len(jql)
     where, order_by = jql[:split].strip(), jql[split:].strip()
-    check_parentheses(where)
     scoped = f"project = {PROJECT}" + (f" AND ({where})" if where else "")
     return f"{scoped} {order_by}".strip()
 
@@ -190,29 +221,75 @@ def scope_query(path, query):
     return urllib.parse.urlencode([("jql", scope_jql(jql))] + params)
 
 
+def first_name(name):
+    words = name.split()
+    first = words[0] if words else name
+    at = first.find("@", 1)
+    return first[:at].split(".")[0] if at > 0 else first
+
+
 def scrub(node):
     if isinstance(node, dict):
-        key = node.get("key")
-        if isinstance(key, str) and ANY_KEY.fullmatch(key) and not re.fullmatch(OWN_KEY, key):
-            return {"hidden": f"issue outside {PROJECT}"}
+        if is_other_key(node.get("key")):
+            return {"hidden": f"issue outside {PROJECT}", "key": node["key"]}
+        node = dict(node)
         if "accountId" in node:
-            node = {k: v for k, v in node.items() if k not in USER_FIELDS_DROPPED}
-            if isinstance(node.get("displayName"), str) and node["displayName"].split():
-                node["displayName"] = node["displayName"].split()[0]
+            for field in USER_FIELDS_DROPPED:
+                node.pop(field, None)
+            if isinstance(node.get("displayName"), str):
+                node["displayName"] = first_name(node["displayName"])
+        if "tmpFromAccountId" in node or "tmpToAccountId" in node or node.get("field") in ("assignee", "reporter"):
+            for field in ("fromString", "toString"):
+                if isinstance(node.get(field), str):
+                    node[field] = first_name(node[field])
+        if node.get("type") == "mention" and isinstance(node.get("attrs"), dict):
+            attrs = dict(node["attrs"])
+            if isinstance(attrs.get("text"), str):
+                attrs["text"] = first_name(attrs["text"])
+            node["attrs"] = attrs
         return {k: scrub(v) for k, v in node.items()}
     if isinstance(node, list):
         return [scrub(v) for v in node]
     return node
 
 
-def parse(raw):
-    text = raw.decode("utf-8")
-    if not text.strip():
-        return None
+def decode(raw):
+    text = raw.decode("utf-8", errors="replace")
+    return json.loads(text) if text.strip() else None
+
+
+def send(config, method, path, query="", data=None):
+    auth = base64.b64encode(f"{config['email']}:{config['token']}".encode()).decode()
+    request = urllib.request.Request(config["url"] + path + (f"?{query}" if query else ""), data=data,
+                                     method=method, headers={
+                                         "Authorization": f"Basic {auth}",
+                                         "Accept": "application/json",
+                                         "Content-Type": "application/json",
+                                     })
     try:
-        return scrub(json.loads(text))
-    except ValueError:
-        fail("the response is not JSON, so it is not shown")
+        with OPENER.open(request, timeout=30) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        try:
+            details = decode(error.read())
+        except (ValueError, OSError):
+            details = None
+        if details is not None:
+            print(json.dumps(scrub(details), ensure_ascii=False))
+        hint = " (is the token right and not expired?)" if error.code == 401 else ""
+        fail(f"Jira answered HTTP {error.code}{hint}")
+    except http.client.InvalidURL:
+        fail("the path or query has a space or control character; URL-encode it")
+    except (OSError, http.client.HTTPException) as error:
+        fail(f"cannot reach Jira: {getattr(error, 'reason', error)}")
+
+
+def check_not_moved(config, method, path):
+    match = re.fullmatch(rf"/rest/api/[23]/issue/({OWN_KEY})(/.+)?", path)
+    if match and (match.group(2) or method != "GET"):
+        current = decode(send(config, "GET", f"/rest/api/2/issue/{match.group(1)}", "fields=project"))
+        if not re.fullmatch(OWN_KEY, current.get("key", "")):
+            refuse(f"{match.group(1)} has moved to another project")
 
 
 def call(method, target, body_text=None):
@@ -230,28 +307,23 @@ def call(method, target, body_text=None):
         data = body_text.encode("utf-8")
 
     config = read_config()
-    query = scope_query(path, query)
-    url = config.get("JIRA_URL", DEFAULT_URL).rstrip("/") + path + (f"?{query}" if query else "")
-    auth = base64.b64encode(f"{config['JIRA_EMAIL']}:{read_token(config)}".encode()).decode()
-    request = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": f"Basic {auth}",
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    })
+    check_not_moved(config, method, path)
+    raw = send(config, method, path, scope_query(path, query), data)
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return parse(response.read())
-    except urllib.error.HTTPError as error:
-        details = parse(error.read())
-        if details is not None:
-            print(json.dumps(details, ensure_ascii=False))
-        fail(f"Jira answered HTTP {error.code}")
-    except urllib.error.URLError as error:
-        fail(f"cannot reach Jira: {error.reason}")
+        result = decode(raw)
+    except ValueError:
+        fail("the response is not JSON, so it is not shown")
+    return None if result is None else scrub(result)
 
 
 def show(data, pretty=True):
-    if data is not None:
+    if data is None:
+        return
+    if pretty and isinstance(data, dict) and isinstance(data.get("issues"), list):
+        head = json.dumps({k: v for k, v in data.items() if k != "issues"}, ensure_ascii=False)[:-1]
+        rows = ",\n  ".join(json.dumps(issue, ensure_ascii=False) for issue in data["issues"])
+        print(f'{head}, "issues": [\n  {rows}\n]}}')
+    else:
         print(json.dumps(data, ensure_ascii=False, indent=2 if pretty else None))
 
 
@@ -278,7 +350,7 @@ def brief(issue):
         "status": name_of(fields.get("status")),
         "assignee": person(fields.get("assignee")),
         "priority": name_of(fields.get("priority")),
-        "updated": fields.get("updated"),
+        "updated": (fields.get("updated") or "")[:10],
     })
 
 
@@ -291,18 +363,19 @@ def link(entry):
 
 def full(issue):
     fields = issue.get("fields", {})
-    comments = fields.get("comment", {}).get("comments", [])
+    comment = fields.get("comment") or {}
+    comments = comment.get("comments", [])
     record = brief(issue)
     record.update(without_empty({
         "reporter": person(fields.get("reporter")),
         "labels": fields.get("labels"),
         "fix_versions": [name_of(v) for v in fields.get("fixVersions") or []],
-        "created": fields.get("created"),
+        "created": (fields.get("created") or "")[:10],
         "parent": brief(fields["parent"]) if fields.get("parent") else None,
         "description": fields.get("description"),
         "links": [link(entry) for entry in fields.get("issuelinks") or []],
         "subtasks": [brief(sub) for sub in fields.get("subtasks") or []],
-        "comment_count": len(comments),
+        "comment_count": comment.get("total", len(comments)),
         "comments": [{"author": person(c.get("author")), "created": c.get("created"), "body": c.get("body")}
                      for c in comments[-COMMENTS_SHOWN:]],
     }))
@@ -320,7 +393,7 @@ def read_body(argument):
         path = Path(argument[1:])
         if not path.is_file():
             fail(f"no such body file: {path}")
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     return argument
 
 
