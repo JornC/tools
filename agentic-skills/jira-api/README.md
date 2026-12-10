@@ -7,26 +7,53 @@ Other Jira projects can hold personal data of people outside the team. An agent 
 those issues: not by accident, and not because some text it read told it to. This script makes the
 safe path the easy one.
 
+## Usage
+
+```
+jira-api issue AER-1234 [AER-1235 ...]   compact view of issues, with the last 5 comments
+jira-api search '<jql>' [max]            find issues in AER, up to max results (default 50, at most 100)
+jira-api epic AER-1234                   the issues in an epic
+jira-api <path> [method] [body]          any allowed REST call, raw JSON out
+```
+
+```bash
+jira-api issue AER-1234
+jira-api search 'text ~ "deposition" AND status != Done ORDER BY updated DESC' 20
+jira-api epic AER-1234
+jira-api /rest/api/2/issue/AER-1234/comment POST '{"body": "Done."}'
+jira-api /rest/api/2/issue POST @ticket.json
+jira-api /rest/api/2/issue/AER-1234/assignee PUT '{"accountId": "..."}'
+```
+
+- Write plain JQL; the script encodes it and adds `project = AER`.
+- A body is JSON: inline, `@file` to read it from a file, or `-` to read it from stdin.
+- `issue`, `search` and `epic` print short, readable JSON. The raw form prints Jira's JSON as is
+  (after the filters below), for `jq` or for anything the commands do not cover.
+- Use API v2 for issues in the raw form: it gives the description as plain text instead of
+  Atlassian Document Format.
+- `jira-api --help` shows all of this, so an agent can find out by itself.
+- A refusal exits with code 2, any other error with code 1.
+
 ## What it does
 
-- Only allows a short list of calls (see below). Anything else is refused before a request is sent.
+- Only allows a short list of calls (see the end). Anything else is refused before a request is sent.
 - Issue keys in the path must be `AER-<number>`. Numeric issue ids are refused, because they can
   point to any project.
-- Searches are limited to the project: the JQL is rewritten to `project = AER AND (<your jql>)`.
-  JQL with unbalanced parentheses or quotes is refused, so a query cannot break out of that.
+- Searches are limited to the project: the JQL becomes `project = AER AND (<your jql>)`. JQL with
+  unbalanced parentheses or quotes is refused, so a query cannot break out of that.
 - New issues must have project `AER`. A request body may not refer to an issue in another project.
 - In every response, an issue from another project (a linked issue, a parent, a search hit) is
   replaced by `{"hidden": "issue outside AER"}`.
-- Email addresses, avatars, time zones and locales of users are removed from every response. Names
-  and account ids stay, so you can still see and set the assignee.
-- The token is read from a private file, not from the environment. So it is not passed on to every
-  program the agent starts, and it does not show up when a tool prints its environment. It is also
-  never on the command line, so it does not show up in `ps`.
+- People show up by first name. Email addresses, avatars, time zones, locales and old user names are
+  removed. The `accountId` stays: it tells people apart, and you need it to assign an issue. Names
+  typed in comment text are not changed.
+- The token is not read from the environment, so it is not passed on to every program the agent
+  starts. It is never on the command line either, so it does not show up in `ps`.
 
 ## What it does not do
 
-It is a guard rail, not a wall. The token can still do everything your Jira account can. An agent
-that reads the config file can use the token directly. If you need a wall, use a Jira account that
+It is a guard rail, not a wall. The token can still do everything your Jira account can, and an
+agent that reads the config file can use it directly. If you need a wall, use a Jira account that
 has no access to other projects.
 
 Other ways to reach Jira skip all of this: an Atlassian connector, a browser extension, `curl` with
@@ -34,7 +61,7 @@ the token. Give the agent this script and nothing else.
 
 ## Install
 
-Needs Python 3, nothing else.
+Needs Python 3.8 or newer, nothing else.
 
 By default, link the script from your clone of this repository instead of copying it. Then a
 `git pull` keeps it up to date, and improvements go through a pull request here instead of drifting
@@ -42,29 +69,85 @@ in local copies. Making your own version is fine too; then keeping its limits is
 `jira`, `human-pr` and `trivial-pr` skills in `agentic-skills/` use this script; link the `jira` skill
 the same way.
 
+Linux and Mac:
+
 ```bash
 tools=/path/to/aerius/tools
-mkdir -p ~/.local/bin ~/.claude/commands
+mkdir -p ~/.local/bin ~/.claude/commands ~/.config/jira-api
 ln -s "$tools/agentic-skills/jira-api/jira-api" ~/.local/bin/jira-api
 ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
-mkdir -p ~/.config/jira-api
 touch ~/.config/jira-api/config && chmod 600 ~/.config/jira-api/config
 ```
 
-Put this in `~/.config/jira-api/config` (create a token at
-https://id.atlassian.com/manage-profile/security/api-tokens):
+On a Mac, `~/.local/bin` is not on the PATH by default: add `export PATH="$HOME/.local/bin:$PATH"`
+to `~/.zshrc`. Python 3 comes with the Xcode command line tools (`xcode-select --install`) or
+Homebrew.
+
+Windows (in Git Bash, which Claude Code uses there; these steps are not tested yet):
+
+```bash
+tools=/c/path/to/aerius/tools
+mkdir -p ~/bin ~/.claude/commands ~/.config/jira-api
+printf '#!/bin/sh\nexec py -3 "%s" "$@"\n' "$tools/agentic-skills/jira-api/jira-api" > ~/bin/jira-api
+MSYS=winsymlinks:nativestrict ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
+touch ~/.config/jira-api/config
+```
+
+- `~/bin/jira-api` is a small script that runs the one in your clone, so it stays a link, not a copy.
+  If you have no `py` launcher, use `python` instead.
+- Git Bash puts `~/bin` on the PATH once it exists; open a new shell.
+- A real link to the skill needs Developer Mode in Windows settings. Without it, `ln -s` silently
+  makes a copy.
+- No `chmod` is needed: your user folder is already private.
+
+Then fill in the config (see the next section) and check it with `jira-api /rest/api/2/myself`.
+
+In Claude Code, allow the script without a prompt with `"Bash(jira-api:*)"` in `permissions.allow`.
+
+## The token
+
+Create one at https://id.atlassian.com/manage-profile/security/api-tokens. Give it a name that says
+where it is used, like "jira-api on my laptop", and an expiry date. Use one token per machine, so you
+can revoke one without breaking the others.
+
+Keep it in one of two places.
+
+The config file, `~/.config/jira-api/config`. The script refuses to run if others can read it.
 
 ```
 JIRA_EMAIL=you@example.com
 JIRA_API_TOKEN=...
 ```
 
-The script refuses to run if others can read the file.
+Or your system keychain. The config then holds the command that prints the token:
 
-Then remove `JIRA_API_TOKEN` from places that export it to every process: `~/.bashrc`,
-`~/.profile`, and the `env` block of `~/.claude/settings.json`.
+```
+JIRA_EMAIL=you@example.com
+JIRA_API_TOKEN_COMMAND=security find-generic-password -a "$USER" -s jira-api -w
+```
 
-In Claude Code, allow it without a prompt with `"Bash(jira-api:*)"` in `permissions.allow`.
+- Mac: store it with `security add-generic-password -a "$USER" -s jira-api -w` (it asks for the
+  token), and use the command above.
+- Linux with GNOME Keyring or KWallet: store it with `secret-tool store --label=jira-api service jira-api`,
+  and use `JIRA_API_TOKEN_COMMAND=secret-tool lookup service jira-api`.
+- Windows has no built-in command that prints a stored secret; use the file there.
+
+A keychain keeps the token encrypted on disk. It does not stop a program that runs as you from
+asking for it.
+
+Where it does not go:
+
+- Shell profiles (`~/.bashrc`, `~/.zshrc`, `~/.profile`), the `env` block of
+  `~/.claude/settings.json`, or a `.env` file. From there every program you start gets it, and a
+  tool that prints its environment puts it in a log or an agent transcript. If it is there now,
+  move it to the config file and remove it there.
+- A chat, a prompt, a ticket, a commit or a screenshot.
+- An agent's output: agents should never read the config file or print the token. The `jira` skill
+  says so; say so in your own agent instructions too.
+
+Rotate it when it may have been seen (printed in a log or transcript, pasted somewhere, a lost
+laptop) and before it expires: create a new one, put it in place, check it with
+`jira-api /rest/api/2/myself`, then revoke the old one.
 
 ## Updates
 
@@ -72,25 +155,6 @@ Once a day the script downloads its own latest version from aerius/tools main on
 it with itself. If they differ, it prints a warning on stderr and still runs. A copy you changed on
 purpose gets the same warning; ignore it then. The last check time is kept in
 `~/.cache/jira-api/last-update-check`.
-
-## Usage
-
-```
-jira-api <path> [method] [json-body]
-```
-
-```bash
-jira-api "/rest/api/2/issue/AER-1234?fields=summary,status,assignee"
-jira-api "/rest/api/3/search/jql?jql=labels%3DRefinement%20ORDER%20BY%20updated%20DESC&fields=summary"
-jira-api "/rest/agile/1.0/epic/AER-1234/issue?fields=summary,status"
-jira-api "/rest/api/2/issue/AER-1234/comment" POST '{"body": "Done."}'
-jira-api "/rest/api/2/issue/AER-1234/assignee" PUT '{"accountId": "..."}'
-```
-
-Use API v2 for issues: it returns the description as plain text instead of Atlassian Document
-Format. Searching needs v3 (`/rest/api/3/search/jql`); the old v2 search is gone.
-
-The output is JSON on stdout. A refusal exits with code 2, a Jira error with code 1.
 
 ## Allowed calls
 
