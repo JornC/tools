@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,7 @@ PROJECT = "AER"
 OWN_KEY = rf"{PROJECT}-[0-9]+"
 ANY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
 DEFAULT_URL = "https://aerius.atlassian.net"
+UPSTREAM = "https://raw.githubusercontent.com/aerius/tools/main/jira-api/jira-api"
 USER_FIELDS_DROPPED = ("emailAddress", "avatarUrls", "timeZone", "locale")
 
 ROUTES = [
@@ -40,6 +42,23 @@ ROUTES = [
 def refuse(reason):
     print(f"jira-api: refused: {reason}. Only {PROJECT} issues are reachable.", file=sys.stderr)
     sys.exit(2)
+
+
+def check_upstream():
+    stamp = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "jira-api" / "last-update-check"
+    if stamp.is_file() and time.time() - stamp.stat().st_mtime < 24 * 60 * 60:
+        return
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    try:
+        with urllib.request.urlopen(UPSTREAM, timeout=5) as response:
+            upstream = response.read()
+    except OSError:
+        print("jira-api: could not compare this script with aerius/tools main", file=sys.stderr)
+        return
+    if upstream.replace(b"\r\n", b"\n") != Path(__file__).read_bytes().replace(b"\r\n", b"\n"):
+        print("jira-api: this script differs from aerius/tools main. Run git pull in your tools clone, "
+              "or ignore this if you changed it on purpose. (Checked once a day.)", file=sys.stderr)
 
 
 def read_config():
@@ -147,6 +166,7 @@ def emit(raw):
 def main(argv):
     if len(argv) not in (2, 3, 4) or argv[1] in ("-h", "--help"):
         sys.exit(__doc__.strip())
+    check_upstream()
     target = argv[1]
     method = argv[2].upper() if len(argv) > 2 else "GET"
     body_text = argv[3] if len(argv) > 3 else None

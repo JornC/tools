@@ -36,9 +36,10 @@ the token. Give the agent this script and nothing else.
 
 Needs Python 3, nothing else.
 
-Link the script from your clone of this repository; do not copy it. Then a `git pull` keeps it up to
-date, and changes go through a pull request here instead of drifting in local copies. The `jira`
-skill in `agentic-skills/jira.md` uses this script; link it the same way.
+By default, link the script from your clone of this repository instead of copying it. Then a
+`git pull` keeps it up to date, and improvements go through a pull request here instead of drifting
+in local copies. Making your own version is fine too; then keeping its limits is up to you. The
+`jira` skill in `agentic-skills/jira.md` uses this script; link it the same way.
 
 ```bash
 tools=/path/to/aerius/tools
@@ -63,6 +64,13 @@ Then remove `JIRA_API_TOKEN` from places that export it to every process: `~/.ba
 `~/.profile`, and the `env` block of `~/.claude/settings.json`.
 
 In Claude Code, allow it without a prompt with `"Bash(jira-api:*)"` in `permissions.allow`.
+
+## Updates
+
+Once a day the script downloads its own latest version from aerius/tools main on GitHub and compares
+it with itself. If they differ, it prints a warning on stderr and still runs. A copy you changed on
+purpose gets the same warning; ignore it then. The last check time is kept in
+`~/.cache/jira-api/last-update-check`.
 
 ## Usage
 

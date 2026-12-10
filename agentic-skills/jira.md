@@ -66,12 +66,14 @@ Then give a short summary of each issue:
 - For epic children, use `/rest/agile/1.0/epic/{key}/issue`. The `parent=` JQL and `childIssuesOf()`
   do not find them reliably.
 - The full list of calls `jira-api` allows is in `jira-api/README.md`.
+- Once a day `jira-api` compares itself with the copy on aerius/tools main. If it warns that it
+  differs, pass that on to the user.
 
 ## Installation
 
-For whoever installs this skill, person or agent: link the skill and the script from a clone of the
-aerius/tools repository. Do not copy them. With links, a `git pull` of that clone updates both, and
-the AER-only limit cannot drift in a local copy.
+For whoever installs this skill, person or agent: by default, link the skill and the script from a
+clone of the aerius/tools repository instead of copying them. With links, a `git pull` of that clone
+updates both, and the AER-only limit cannot drift in a local copy.
 
 ```bash
 tools=/path/to/aerius/tools
@@ -82,5 +84,5 @@ ln -s "$tools/jira-api/jira-api" ~/.local/bin/jira-api
 
 Then create the config file as described in `jira-api/README.md`.
 
-To change the skill or the script, change it in the tools repository with a pull request, not in a
-local copy.
+To improve the skill or the script for everyone, change it in the tools repository with a pull
+request. Making your own version is fine too; then keeping its privacy limits is up to you.
