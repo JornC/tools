@@ -39,12 +39,13 @@ Needs Python 3, nothing else.
 By default, link the script from your clone of this repository instead of copying it. Then a
 `git pull` keeps it up to date, and improvements go through a pull request here instead of drifting
 in local copies. Making your own version is fine too; then keeping its limits is up to you. The
-`jira` skill in `agentic-skills/jira.md` uses this script; link it the same way.
+`jira`, `human-pr` and `trivial-pr` skills in `agentic-skills/` use this script; link the `jira` skill
+the same way.
 
 ```bash
 tools=/path/to/aerius/tools
 mkdir -p ~/.local/bin ~/.claude/commands
-ln -s "$tools/jira-api/jira-api" ~/.local/bin/jira-api
+ln -s "$tools/agentic-skills/jira-api/jira-api" ~/.local/bin/jira-api
 ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
 mkdir -p ~/.config/jira-api
 touch ~/.config/jira-api/config && chmod 600 ~/.config/jira-api/config

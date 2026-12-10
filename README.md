@@ -81,5 +81,5 @@ Either by checking `mvn spotless:check` or by automatically correcting with `mvn
 ## Coding agents
 
 - `agentic-skills/` holds personal skills for coding agents, shared to borrow from.
-- `jira-api/` is a Jira client for coding agents that only reaches the AER project. Give an agent this
-  script instead of direct Jira access.
+- `agentic-skills/jira-api/` is a Jira client for coding agents that only reaches the AER project.
+  Give an agent this script instead of direct Jira access.

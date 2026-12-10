@@ -8,7 +8,7 @@ argument-hint: <issue-key> [issue-key...]
 
 Fetch and show the Jira issues: $ARGUMENTS
 
-This skill needs `jira-api` on the PATH (see `jira-api/README.md` in this repository). It only reaches
+This skill needs `jira-api` on the PATH (see `agentic-skills/jira-api/README.md` in aerius/tools). It only reaches
 issues in the AER project.
 
 For each issue key (space-separated), run:
@@ -65,7 +65,7 @@ Then give a short summary of each issue:
   search to the AER project itself, so `project = AER` is not needed in the JQL.
 - For epic children, use `/rest/agile/1.0/epic/{key}/issue`. The `parent=` JQL and `childIssuesOf()`
   do not find them reliably.
-- The full list of calls `jira-api` allows is in `jira-api/README.md`.
+- The full list of calls `jira-api` allows is in `agentic-skills/jira-api/README.md`.
 - Once a day `jira-api` compares itself with the copy on aerius/tools main. If it warns that it
   differs, pass that on to the user.
 
@@ -79,10 +79,10 @@ updates both, and the AER-only limit cannot drift in a local copy.
 tools=/path/to/aerius/tools
 mkdir -p ~/.claude/commands ~/.local/bin
 ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
-ln -s "$tools/jira-api/jira-api" ~/.local/bin/jira-api
+ln -s "$tools/agentic-skills/jira-api/jira-api" ~/.local/bin/jira-api
 ```
 
-Then create the config file as described in `jira-api/README.md`.
+Then create the config file as described in `agentic-skills/jira-api/README.md`.
 
 To improve the skill or the script for everyone, change it in the tools repository with a pull
 request. Making your own version is fine too; then keeping its privacy limits is up to you.

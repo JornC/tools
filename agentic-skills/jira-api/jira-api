@@ -24,7 +24,7 @@ PROJECT = "AER"
 OWN_KEY = rf"{PROJECT}-[0-9]+"
 ANY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
 DEFAULT_URL = "https://aerius.atlassian.net"
-UPSTREAM = "https://raw.githubusercontent.com/aerius/tools/main/jira-api/jira-api"
+UPSTREAM = "https://raw.githubusercontent.com/aerius/tools/main/agentic-skills/jira-api/jira-api"
 USER_FIELDS_DROPPED = ("emailAddress", "avatarUrls", "timeZone", "locale")
 
 ROUTES = [
