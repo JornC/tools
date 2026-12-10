@@ -1,6 +1,6 @@
 ---
 name: incident-report
-description: Investigate a failed or flaky test run, deploy or environment problem down to its mechanism, and write it up as a blame-free incident report that marks every claim as certain or inferred. Use when asked for "the real reason" a build failed, an incident write-up, a postmortem, or before accepting a timeout bump, retry or rerun as the fix. Human-driven: expect many rounds of questions, not a one-shot answer.
+description: Investigate a failed or flaky test run, deploy or environment problem down to its mechanism, and write it up as a blame-free incident report that marks every claim as certain or inferred. Use when asked for "the real reason" a build failed, an incident write-up, a postmortem, or before accepting a timeout bump, retry or rerun as the fix. Human-driven: the developer investigates and validates, the agent assists. Expect many rounds of questions, not a one-shot answer.
 ---
 
 # Incident report
@@ -20,19 +20,36 @@ nothing else explains, and fix that one.
 
 ## Who drives this
 
-This is not an autonomous skill. It will not solve an incident in one go. A human drives the
-investigation, and the agent assists.
+This is not an autonomous skill. Running it does not solve the incident. The developer does the
+investigation and validates the findings. The agent is an overpowered assistant: it reads logs,
+metrics, config and code much faster than a person can, and it sounds just as sure when it is
+wrong as when it is right.
 
 That comes from experience. Left alone, the agent writes a shallow report that stops at the first
-or second layer and sounds finished. It is not good at doubting its own results. What gets to the
-center is a developer who keeps pushing: who asks hard questions, doubts each answer, and works to
-understand the processes involved themselves. Each layer usually takes another round of that.
+or second layer and sounds finished. It is not good at doubting its own results. It will put a
+cause under "ruled out" because a graph looked right, and nothing in its tone warns you. What gets
+to the center is a developer who keeps pushing: who asks hard questions, doubts each answer, and
+works to understand the processes involved themselves. Each layer usually takes another round of
+that.
+
+For the developer, that means:
+
+- Do the investigation yourself. Use the agent to fetch, correlate and explain, not to decide.
+- Check each claim that carries the argument against its record yourself: open the log line, the
+  alarm history, the config. The agent saying it checked is not a check.
+- A finding you have not checked is the agent's, not yours. Don't post it or put it in a report
+  until you have checked it.
+- A wrong finding that reaches a channel costs other people time and review work. Checking it
+  first is cheaper.
 
 So expect many rounds and many questions. For the agent, that means:
 
+- Say this to the developer at the start, in a line or two: you assist, they investigate and
+  validate.
 - Treat each answer as one layer, not the end. Say which layer you think you reached and what
   could still sit under it.
 - Say what you did not check and which claims are weakest, so the developer knows where to push.
+- For each claim that carries the argument, name the record the developer can open to check it.
 - When the developer pushes back, take it as the next step, not something to defend against. Go
   back to the records.
 - Explain the processes involved plainly, so the developer can judge the mechanism themselves.
@@ -289,6 +306,8 @@ Rules for the format:
 - Every Inferred claim: does it say what it rests on and how confident it is, in words?
 - Every "ruled out": does it cite the actor's own record? If not, move it to Inferred or Not
   checked.
+- Has the developer checked the claims that carry the argument against their records? The agent's
+  own check does not count.
 - Every "always", "never", "every time": checked against all runs in the data?
 - Every number in a table: recomputed from the source, not from memory?
 - Does every item under Fix prevent this incident?
