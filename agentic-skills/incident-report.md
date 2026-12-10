@@ -113,6 +113,8 @@ Pick what the incident needs. Roughly in the order they usually pay off.
   metrics, queue depth and consumer counts, connection open and close events.
 - Read ephemeral records first. Some records, such as task stop reasons or instance termination
   causes, expire within an hour or a few weeks. Note what has already expired.
+- Read what the scaling did, not only the scaling metrics: the scaling activity history (one for
+  the service's task count, one for the instance group) and the alarm history.
 
 ### Diff against green
 
@@ -129,6 +131,9 @@ Pick what the incident needs. Roughly in the order they usually pay off.
   fix, "the CI machine was overloaded", "the instance was reclaimed", the requester's own theory.
   Test each one against this incident's records and rule it in or out with the record that decides
   it.
+- Only the actor's own record rules it out: alarm history, scaling activity, service events, stop
+  reason. A graph that seems not to cross a threshold is inferred. The actor may have seen other
+  data than the graph shows.
 - A matching symptom is not a matching cause. Two incidents can fail the same assertion for
   different reasons.
 - Look at where each piece actually runs in *this* environment. Config differs between environment
@@ -256,7 +261,7 @@ All times UTC. **Certain** means read directly from a log line, a metric, the co
 ## <Why this run was different>        (comparison table against green runs)
 ## Reproduction                        (when there is one)
 ## How often                           (every run the records cover, with the margin)
-## Considered and ruled out            (each with the record or number that rules it out)
+## Considered and ruled out            (each with the record that rules it out)
 ## Fix
 ## What does not fix it
 ## Open questions / best guess         (when the trigger is unknown)
@@ -282,6 +287,8 @@ Rules for the format:
 
 - Every Certain claim: can you point at the record? If not, move it to Inferred.
 - Every Inferred claim: does it say what it rests on and how confident it is, in words?
+- Every "ruled out": does it cite the actor's own record? If not, move it to Inferred or Not
+  checked.
 - Every "always", "never", "every time": checked against all runs in the data?
 - Every number in a table: recomputed from the source, not from memory?
 - Does every item under Fix prevent this incident?
