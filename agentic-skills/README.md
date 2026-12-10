@@ -16,6 +16,7 @@ What is here so far:
 | `trivial-pr` | The same, cut down for a one-or-two-line change made from a fresh branch. |
 | `review` | Review the current branch through several independent lenses, then try to disprove each finding before reporting it. |
 | `trim-comments` | Push a changeset toward self-documenting code, moving decision history out of comments and into the commit message. |
+| `jira` | Read Jira issues by key through `jira-api` (in `../jira-api/`), which only reaches the AER project. Unlike the others, link this one instead of copying it, so its privacy limits stay current. |
 | `review-principles` | Reference notes behind the `review` lenses. Not a skill. |
 
 If you use one, make it yours. Fork it, rename it, rewrite it, gut it. Change the voice, the steps,

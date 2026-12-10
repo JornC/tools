@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Jira REST client for coding agents that only reaches issues in the AER project.
+
+Usage: jira-api <path> [method] [json-body]
+
+  jira-api "/rest/api/2/issue/AER-1234?fields=summary,status"
+  jira-api "/rest/api/3/search/jql?jql=labels%3DRefinement&fields=summary"
+  jira-api "/rest/api/2/issue/AER-1234/comment" POST '{"body": "Done."}'
+"""
+
+import base64
+import json
+import os
+import re
+import stat
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+PROJECT = "AER"
+OWN_KEY = rf"{PROJECT}-[0-9]+"
+ANY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
+DEFAULT_URL = "https://aerius.atlassian.net"
+USER_FIELDS_DROPPED = ("emailAddress", "avatarUrls", "timeZone", "locale")
+
+ROUTES = [
+    ("GET", rf"/rest/api/[23]/issue/{OWN_KEY}(/[a-z]+)?"),
+    ("PUT", rf"/rest/api/[23]/issue/{OWN_KEY}(/assignee)?"),
+    ("POST", rf"/rest/api/[23]/issue/{OWN_KEY}/(comment|transitions)"),
+    ("POST", r"/rest/api/[23]/issue"),
+    ("GET", r"/rest/api/3/search/jql"),
+    ("GET", rf"/rest/agile/1\.0/epic/{OWN_KEY}/issue"),
+    ("GET", rf"/rest/api/[23]/project/{PROJECT}(/[a-z]+)?"),
+    ("GET", r"/rest/api/[23]/(field|issuetype|myself|priority|status)"),
+]
+
+
+def refuse(reason):
+    print(f"jira-api: refused: {reason}. Only {PROJECT} issues are reachable.", file=sys.stderr)
+    sys.exit(2)
+
+
+def read_config():
+    path = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "jira-api" / "config"
+    if not path.is_file():
+        sys.exit(f"jira-api: missing {path} (see README)")
+    if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        sys.exit(f"jira-api: {path} must be private: chmod 600 {path}")
+    config = {}
+    for line in path.read_text().splitlines():
+        name, sep, value = line.partition("=")
+        if sep and not name.strip().startswith("#"):
+            config[name.strip()] = value.strip()
+    for name in ("JIRA_EMAIL", "JIRA_API_TOKEN"):
+        if not config.get(name):
+            sys.exit(f"jira-api: {name} is not set in {path}")
+    return config
+
+
+def check_route(method, path):
+    if not any(method == m and re.fullmatch(p, path) for m, p in ROUTES):
+        refuse(f"{method} {path} is not on the allowlist")
+
+
+def check_body(method, path, body):
+    def walk(node):
+        if isinstance(node, dict):
+            key = node.get("key")
+            if isinstance(key, str) and ANY_KEY.fullmatch(key) and not re.fullmatch(OWN_KEY, key):
+                refuse(f"the body refers to {key}")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    if not isinstance(body, dict):
+        refuse("the body must be a JSON object")
+    walk(body)
+    if method == "POST" and re.fullmatch(r"/rest/api/[23]/issue", path):
+        project = body.get("fields", {}).get("project", {}).get("key")
+        if project != PROJECT:
+            refuse(f"new issues must set fields.project.key to {PROJECT}")
+
+
+def check_parentheses(jql):
+    depth, quote, escaped = 0, None, False
+    for char in jql:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth < 0:
+                break
+    if depth or quote:
+        refuse("the JQL has unbalanced parentheses or quotes")
+
+
+def scope_jql(jql):
+    order = list(re.finditer(r"\border\s+by\b", jql, re.IGNORECASE))
+    split = order[-1].start() if order else len(jql)
+    where, order_by = jql[:split].strip(), jql[split:].strip()
+    check_parentheses(where)
+    scoped = f"project = {PROJECT}" + (f" AND ({where})" if where else "")
+    return f"{scoped} {order_by}".strip()
+
+
+def scope_query(path, query):
+    if path != "/rest/api/3/search/jql":
+        return query
+    params = [(k, v) for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k != "jql"]
+    jql = dict(urllib.parse.parse_qsl(query)).get("jql", "")
+    return urllib.parse.urlencode([("jql", scope_jql(jql))] + params)
+
+
+def scrub(node):
+    if isinstance(node, dict):
+        key = node.get("key")
+        if isinstance(key, str) and ANY_KEY.fullmatch(key) and not re.fullmatch(OWN_KEY, key):
+            return {"hidden": f"issue outside {PROJECT}"}
+        if "accountId" in node:
+            node = {k: v for k, v in node.items() if k not in USER_FIELDS_DROPPED}
+        return {k: scrub(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [scrub(v) for v in node]
+    return node
+
+
+def emit(raw):
+    if not raw.strip():
+        return
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        sys.exit("jira-api: the response is not JSON, so it is not shown")
+    print(json.dumps(scrub(data), ensure_ascii=False))
+
+
+def main(argv):
+    if len(argv) not in (2, 3, 4) or argv[1] in ("-h", "--help"):
+        sys.exit(__doc__.strip())
+    target = argv[1]
+    method = argv[2].upper() if len(argv) > 2 else "GET"
+    body_text = argv[3] if len(argv) > 3 else None
+
+    if not target.startswith("/"):
+        sys.exit("jira-api: path must start with /")
+    path, _, query = target.partition("?")
+    check_route(method, path)
+
+    data = None
+    if body_text is not None:
+        try:
+            body = json.loads(body_text)
+        except ValueError:
+            sys.exit("jira-api: the body must be JSON")
+        check_body(method, path, body)
+        data = body_text.encode()
+
+    config = read_config()
+    query = scope_query(path, query)
+    url = config.get("JIRA_URL", DEFAULT_URL).rstrip("/") + path + (f"?{query}" if query else "")
+    auth = base64.b64encode(f"{config['JIRA_EMAIL']}:{config['JIRA_API_TOKEN']}".encode()).decode()
+    request = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Basic {auth}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            emit(response.read().decode())
+    except urllib.error.HTTPError as error:
+        print(f"jira-api: HTTP {error.code}", file=sys.stderr)
+        emit(error.read().decode())
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
