@@ -16,6 +16,7 @@ What is here so far:
 | `trivial-pr` | The same, cut down for a one-or-two-line change made from a fresh branch. |
 | `review` | Review the current branch through several independent lenses, then try to disprove each finding before reporting it. |
 | `trim-comments` | Push a changeset toward self-documenting code, moving decision history out of comments and into the commit message. |
+| `jenkins` | Read Jenkins jobs, builds, logs and test results. Uses `jenkins-api/`, a read-only Jenkins client that raises an alarm on secrets in build logs instead of masking them. By default, link this one instead of copying it, so its checks stay current. |
 | `review-principles` | Reference notes behind the `review` lenses. Not a skill. |
 
 If you use one, make it yours. Fork it, rename it, rewrite it, gut it. Change the voice, the steps,

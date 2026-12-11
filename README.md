@@ -77,3 +77,10 @@ Add the following to the `pom.xml`
 
 Spotless can be run with maven.
 Either by checking `mvn spotless:check` or by automatically correcting with `mvn spotless:apply`.
+
+## Coding agents
+
+- `agentic-skills/` holds personal skills for coding agents, shared to borrow from.
+- `agentic-skills/jenkins-api/` is a read-only Jenkins client for coding agents. It raises an alarm
+  on secrets in build logs instead of masking them. Give an agent this script instead of direct
+  Jenkins access.

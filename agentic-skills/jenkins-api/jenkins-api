@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""jenkins-api: a read-only Jenkins client for coding agents. It raises an alarm on secrets, and never masks them.
+
+Commands:
+  jenkins-api jobs [folder]                   jobs and their status, one per line
+  jenkins-api builds JOB [count]              the last builds of a job (default 10, at most 100)
+  jenkins-api build JOB [build]               one build: result, cause, commits, test counts
+  jenkins-api stages JOB [build]              pipeline stages, and the steps that failed
+  jenkins-api steplog JOB build node [lines]  the end of one step's log (default 100 lines, or all)
+  jenkins-api tests JOB [build]               failed tests, with their error
+  jenkins-api log JOB [build [lines]]         the end of the console log (default 200 lines, or all)
+  jenkins-api queue                           builds waiting to start
+  jenkins-api <path>                          any allowed GET, raw out
+
+JOB is a job name as jobs shows it. For a job in a folder, such as a branch or pull request of a
+multibranch job, put the folder in front: FOLDER/NAME. jobs FOLDER lists what is in a folder.
+build is a number, or last (the default), lastFailed, lastSuccessful or lastCompleted.
+
+Examples:
+  jenkins-api jobs
+  jenkins-api builds MY-JOB 5
+  jenkins-api stages MY-JOB lastFailed
+  jenkins-api steplog MY-JOB 123 41
+  jenkins-api log MY-FOLDER/PR-123 last all | grep -n -i error
+  jenkins-api '/job/MY-JOB/api/json?tree=builds[number,result]{0,5}'
+
+Tips:
+  Why a build failed: stages shows the failed step and its node id; steplog shows its log.
+  The raw form takes Jenkins paths: /job/NAME/... with /job/ before each folder. Use tree= to
+  pick fields; it keeps answers small.
+
+Allowed paths (GET only; everything else is refused):
+  /api/json, /queue/api/json, /view/NAME/api/json
+  /job/NAME[/job/NAME...]/api/json
+  .../BUILD/api/json, /consoleText, /testReport/api/json or /wfapi/describe
+  .../BUILD/execution/node/ID/wfapi/describe or /wfapi/log
+BUILD is a number or lastBuild, lastFailedBuild, lastSuccessfulBuild or lastCompletedBuild.
+
+Email addresses show up as [email], and people by first name. A refusal exits with 2, an error with 1.
+
+Setup and the token: agentic-skills/jenkins-api/README.md in aerius/tools.
+"""
+
+import base64
+import html
+import http.client
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+# The secret alarm is kept apart, in the file next to this one, so it can be taken out whole.
+import secret_alarm  # noqa: E402
+
+UPSTREAM = "https://raw.githubusercontent.com/aerius/tools/main/agentic-skills/jenkins-api/"
+PERMALINKS = {
+    "last": "lastBuild",
+    "lastfailed": "lastFailedBuild",
+    "lastsuccessful": "lastSuccessfulBuild",
+    "lastcompleted": "lastCompletedBuild",
+}
+JOB = r"(?:/job/[^/]+)+"
+BUILD = r"/(?:[0-9]+|lastBuild|lastFailedBuild|lastSuccessfulBuild|lastCompletedBuild)"
+ROUTES = [
+    r"/api/json",
+    r"/queue/api/json",
+    r"/view/[^/]+/api/json",
+    rf"{JOB}/api/json",
+    rf"{JOB}{BUILD}/(?:api/json|consoleText|testReport/api/json|wfapi/describe)",
+    rf"{JOB}{BUILD}/execution/node/[0-9]+/wfapi/(?:describe|log)",
+]
+STATUS = {
+    "blue": "success",
+    "red": "failed",
+    "yellow": "unstable",
+    "aborted": "aborted",
+    "disabled": "disabled",
+    "notbuilt": "not built",
+    "grey": "not built",
+}
+BUILD_TREE = ("number,result,building,timestamp,duration,url,"
+              "actions[causes[shortDescription],parameters[name,value],failCount,skipCount,totalCount,"
+              "lastBuiltRevision[SHA1,branch[name]],remoteUrls],"
+              "changeSets[items[commitId,msg,author[fullName]]]")
+FAILURES_SHOWN = 50
+
+EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+STARTED_BY = re.compile(r"\b((?:Started|Aborted|Approved|Rejected|Replayed|Rebuilt|Triggered|Cancell?ed) by (?:user )?)"
+                        r"(\S+)((?: (?:[A-Z]\S*|van|de|der|den|ter|ten|te|het|op)\b)*)")
+HTML_TAG = re.compile(r"<[^>]*>")
+# The step log repeats the time of each line in a visible span; the line itself carries the full timestamp.
+TIME_SPAN = re.compile(r'<span class="timestamp">.*?</span>')
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def fail(message):
+    print(f"jenkins-api: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def refuse(reason):
+    print(f"jenkins-api: refused: {reason}. It only reads builds, jobs and the queue.", file=sys.stderr)
+    sys.exit(2)
+
+
+def start_update_check():
+    found = {}
+
+    def check():
+        try:
+            for name, local in (("jenkins-api", __file__), ("secret_alarm.py", secret_alarm.__file__)):
+                with urllib.request.urlopen(UPSTREAM + name, timeout=5) as response:
+                    latest = response.read()
+                if latest.replace(b"\r\n", b"\n") != Path(local).read_bytes().replace(b"\r\n", b"\n"):
+                    found["differs"] = True
+        except urllib.error.HTTPError as error:
+            found["error"] = error.code
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+
+    thread = threading.Thread(target=check, daemon=True)
+    thread.start()
+    return thread, found
+
+
+def report_update(thread, found):
+    thread.join(timeout=0.5)
+    if found.get("differs"):
+        print("jenkins-api: this script or secret_alarm.py differs from the latest version on aerius/tools main. "
+              "Tell the user it wants an update: git pull in their tools clone. If they changed it on purpose, "
+              "they can ignore this.", file=sys.stderr)
+    elif "error" in found:
+        print(f"jenkins-api: could not check for a newer version on aerius/tools main (HTTP {found['error']})",
+              file=sys.stderr)
+
+
+def unquote(value):
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" and value[0] not in value[1:-1]:
+        return value[1:-1]
+    return value
+
+
+def read_config():
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "jenkins-api" / "config"
+    if not path.is_file():
+        fail(f"missing {path} (see the README)")
+    # Windows has no owner-only mode bits; there the user profile folder keeps the file private.
+    if os.name != "nt" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        fail(f"{path} must be private: chmod 600 {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        fail(f"{path} must be saved as UTF-8")
+    config = {}
+    for line in text.splitlines():
+        name, sep, value = line.partition("=")
+        if sep and not name.strip().startswith("#"):
+            config[name.strip()] = unquote(value.strip())
+    for name in ("JENKINS_URL", "JENKINS_USER"):
+        if not config.get(name):
+            fail(f"{name} is not set in {path}")
+    if not config.get("JENKINS_API_TOKEN_COMMAND"):
+        fail(f"JENKINS_API_TOKEN_COMMAND is not set in {path}")
+    url = config["JENKINS_URL"].rstrip("/")
+    if not url.startswith("https://"):
+        fail("JENKINS_URL must start with https://")
+    return {"url": url, "user": config["JENKINS_USER"], "token": read_token(config)}
+
+
+def read_token(config):
+    result = subprocess.run(config["JENKINS_API_TOKEN_COMMAND"], shell=True, stdout=subprocess.PIPE, text=True)
+    token = result.stdout.strip()
+    if result.returncode or not token:
+        fail(f"JENKINS_API_TOKEN_COMMAND gave no token (exit code {result.returncode})")
+    return token
+
+
+def check_route(path):
+    for segment in path.split("/"):
+        decoded = segment
+        for _ in range(3):
+            decoded = urllib.parse.unquote(decoded)
+        if re.search(r"(?:^|[/\\])\.\.?(?:[/\\]|$)", decoded):
+            refuse(f"{path} has a . or .. segment")
+    if not any(re.fullmatch(route, path) for route in ROUTES):
+        refuse(f"GET {path} is not on the allowlist")
+
+
+def people(text):
+    return STARTED_BY.sub(lambda m: m.group(1) + m.group(2), EMAIL.sub("[email]", text))
+
+
+def first_name(name):
+    words = name.split()
+    first = words[0] if words else name
+    at = first.find("@", 1)
+    return first[:at].split(".")[0] if at > 0 else first
+
+
+def scrub(node):
+    """People by first name, without their email addresses and ids."""
+    if isinstance(node, dict):
+        node = dict(node)
+        for key in ("authorEmail", "email", "emailAddress", "userId"):
+            node.pop(key, None)
+        if "fullName" in node:
+            node.pop("absoluteUrl", None)
+            node.pop("id", None)
+        for key in ("fullName", "userName"):
+            if isinstance(node.get(key), str):
+                node[key] = first_name(node[key])
+        return {key: scrub(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [scrub(value) for value in node]
+    if isinstance(node, str):
+        return people(node)
+    return node
+
+
+def send(config, path, query=""):
+    auth = base64.b64encode(f"{config['user']}:{config['token']}".encode()).decode()
+    target = urllib.parse.quote(path, safe="/%") + (f"?{urllib.parse.quote(query, safe='=&,:/%*')}" if query else "")
+    request = urllib.request.Request(config["url"] + target, method="GET", headers={"Authorization": f"Basic {auth}"})
+    try:
+        with OPENER.open(request, timeout=60) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        hints = {
+            401: " (is the user right, and the token right and not revoked?)",
+            403: " (your Jenkins account may not see this)",
+            404: " (no such job, build or report)",
+        }
+        fail(f"Jenkins answered HTTP {error.code}{hints.get(error.code, '')}")
+    except http.client.InvalidURL:
+        fail("the path or query has a control character")
+    except (OSError, http.client.HTTPException) as error:
+        fail(f"cannot reach Jenkins: {getattr(error, 'reason', error)}")
+
+
+class Jenkins:
+    def __init__(self):
+        self.config = None
+
+    def get(self, target):
+        if not target.startswith("/"):
+            fail("a path must start with /")
+        path, _, query = target.partition("?")
+        check_route(path)
+        if self.config is None:
+            self.config = read_config()
+        return send(self.config, path, query)
+
+    def parse(self, target):
+        try:
+            return json.loads(self.get(target).decode("utf-8", errors="replace"))
+        except ValueError:
+            fail("the response is not JSON, so it is not shown")
+
+    def json(self, target):
+        return scrub(secret_alarm.withhold(self.parse(target), target.partition("?")[0]))
+
+    def log(self, target, subject):
+        text = self.get(target).decode("utf-8", errors="replace")
+        secret_alarm.check_log(subject, text)
+        return people(text)
+
+    def step_log(self, target, subject):
+        data = self.parse(target)
+        if not isinstance(data, dict):
+            fail("the response is not the expected JSON, so it is not shown")
+        text = plain(data.pop("text", None) or "")
+        secret_alarm.check_log(subject, text)
+        return {**scrub(secret_alarm.withhold(data, target.partition("?")[0])), "text": people(text)}
+
+
+def job_path(job):
+    segments = [segment for segment in job.split("/") if segment]
+    if not segments:
+        fail("give a job name")
+    return "".join("/job/" + urllib.parse.quote(segment, safe="") for segment in segments)
+
+
+def build_path(job, build):
+    if re.fullmatch(r"[0-9]+", build):
+        return f"{job_path(job)}/{build}"
+    if build.lower() not in PERMALINKS:
+        fail("build must be a number, last, lastFailed, lastSuccessful or lastCompleted")
+    return f"{job_path(job)}/{PERMALINKS[build.lower()]}"
+
+
+def build_number(jenkins, job, build):
+    """The number behind last and the like, so an alarm names a build that stays the same."""
+    if re.fullmatch(r"[0-9]+", build):
+        return build
+    number = jenkins.json(f"{build_path(job, build)}/api/json?tree=number").get("number")
+    if not isinstance(number, int):
+        fail(f"{job} has no {build} build")
+    return str(number)
+
+
+def job_name(url):
+    return "/".join(urllib.parse.unquote(name) for name in re.findall(r"/job/([^/]+)", url or ""))
+
+
+def when(millis):
+    return datetime.fromtimestamp(millis / 1000).strftime("%Y-%m-%d %H:%M") if millis else None
+
+
+def took(millis):
+    seconds = round((millis or 0) / 1000)
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+
+def without_empty(record):
+    return {k: v for k, v in record.items() if v not in (None, "", [], {})}
+
+
+def result_of(build):
+    return "RUNNING" if build.get("building") else build.get("result")
+
+
+def duration_of(build):
+    if build.get("building"):
+        return "running for " + took(time.time() * 1000 - (build.get("timestamp") or 0))
+    return took(build.get("duration"))
+
+
+def actions_with(build, field):
+    return [action for action in build.get("actions") or [] if action and field in action]
+
+
+def causes_of(build):
+    return [cause.get("shortDescription") for action in actions_with(build, "causes")
+            for cause in action["causes"] if cause.get("shortDescription")]
+
+
+def show(record, list_key=None):
+    if list_key and isinstance(record.get(list_key), list) and record[list_key]:
+        head = json.dumps({k: v for k, v in record.items() if k != list_key}, ensure_ascii=False)[:-1]
+        separator = ", " if len(head) > 1 else ""
+        rows = ",\n  ".join(json.dumps(item, ensure_ascii=False) for item in record[list_key])
+        print(f'{head}{separator}"{list_key}": [\n  {rows}\n]}}', flush=True)
+    else:
+        print(json.dumps(record, ensure_ascii=False), flush=True)
+
+
+def print_tail(text, lines):
+    rows = text.rstrip("\n").split("\n")
+    if lines != "all" and len(rows) > lines:
+        print(f"jenkins-api: showing the last {lines} of {len(rows)} lines; ask for all to see the whole log",
+              file=sys.stderr)
+        rows = rows[-lines:]
+    print("\n".join(rows))
+
+
+def run_jobs(jenkins, folder=None):
+    data = jenkins.json(f"{job_path(folder) if folder else ''}/api/json?tree=jobs[name,color]")
+    jobs = []
+    for job in data.get("jobs") or []:
+        color = job.get("color")
+        status = STATUS.get(re.sub(r"_anime$", "", color), color) if color else "folder"
+        jobs.append(without_empty({"name": job.get("name"), "status": status,
+                                   "running": True if (color or "").endswith("_anime") else None}))
+    show({"count": len(jobs), "jobs": jobs}, "jobs")
+
+
+def run_builds(jenkins, job, count=10):
+    tree = f"builds[number,result,building,timestamp,duration,actions[causes[shortDescription]]]{{0,{count}}}"
+    data = jenkins.json(f"{job_path(job)}/api/json?tree={tree}")
+    if "builds" not in data:
+        fail(f"{job} has no builds of its own; jenkins-api jobs {job} lists what is in it")
+    builds = [without_empty({
+        "number": build.get("number"),
+        "result": result_of(build),
+        "started": when(build.get("timestamp")),
+        "duration": duration_of(build),
+        "cause": next(iter(causes_of(build)), None),
+    }) for build in data["builds"]]
+    show({"job": job, "builds": builds}, "builds")
+
+
+def run_build(jenkins, job, build="last"):
+    data = jenkins.json(f"{build_path(job, build)}/api/json?tree={BUILD_TREE}")
+    tests = next(iter(actions_with(data, "totalCount")), None)
+    revisions = [without_empty({
+        "repository": next(iter(action.get("remoteUrls") or []), None),
+        "branch": next((b.get("name") for b in (action.get("lastBuiltRevision") or {}).get("branch") or []), None),
+        "commit": (action.get("lastBuiltRevision") or {}).get("SHA1"),
+    }) for action in actions_with(data, "lastBuiltRevision")]
+    show(without_empty({
+        "job": job,
+        "number": data.get("number"),
+        "result": result_of(data),
+        "started": when(data.get("timestamp")),
+        "duration": duration_of(data),
+        "causes": causes_of(data),
+        "parameters": {p.get("name"): p.get("value") for action in actions_with(data, "parameters")
+                       for p in action["parameters"] if p.get("name")},
+        "revisions": [r for i, r in enumerate(revisions) if r not in revisions[:i]],
+        "commits": [without_empty({
+            "commit": (item.get("commitId") or "")[:10],
+            "author": (item.get("author") or {}).get("fullName"),
+            "message": item.get("msg"),
+        }) for change_set in data.get("changeSets") or [] for item in change_set.get("items") or []],
+        "tests": without_empty({
+            "failed": tests.get("failCount"),
+            "skipped": tests.get("skipCount"),
+            "total": tests.get("totalCount"),
+        }) if tests else None,
+        "url": data.get("url"),
+    }))
+
+
+def run_stages(jenkins, job, build="last"):
+    data = jenkins.json(f"{build_path(job, build)}/wfapi/describe")
+    number = data.get("id")
+    failed_steps = []
+    for stage in data.get("stages") or []:
+        if stage.get("status") in ("FAILED", "UNSTABLE", "ABORTED"):
+            node = jenkins.json(f"{job_path(job)}/{number}/execution/node/{stage.get('id')}/wfapi/describe")
+            for step in node.get("stageFlowNodes") or []:
+                if step.get("status") in ("FAILED", "UNSTABLE", "ABORTED"):
+                    failed_steps.append(without_empty({
+                        "stage": stage.get("name"),
+                        "step": step.get("name"),
+                        "node": step.get("id"),
+                        "status": step.get("status"),
+                        "description": " ".join((step.get("parameterDescription") or "").split())[:200],
+                        "error": (step.get("error") or {}).get("message"),
+                    }))
+    record = without_empty({
+        "job": job,
+        "number": int(number) if str(number).isdigit() else number,
+        "status": data.get("status"),
+        "duration": took(data.get("durationMillis")),
+        "failed_steps": failed_steps,
+        "stages": [without_empty({
+            "name": stage.get("name"),
+            "status": stage.get("status"),
+            "duration": took(stage.get("durationMillis")),
+            "error": (stage.get("error") or {}).get("message"),
+        }) for stage in data.get("stages") or []],
+    })
+    show(record, "stages")
+    if failed_steps:
+        print(f"jenkins-api: the log of a failed step: jenkins-api steplog {job} {number} <node>", file=sys.stderr)
+
+
+def plain(log_html):
+    return html.unescape(HTML_TAG.sub("", TIME_SPAN.sub("", log_html)))
+
+
+def run_steplog(jenkins, job, build, node, lines=100):
+    if not re.fullmatch(r"[0-9]+", node):
+        fail("node must be a number, as stages shows it")
+    number = build_number(jenkins, job, build)
+    data = jenkins.step_log(f"{job_path(job)}/{number}/execution/node/{node}/wfapi/log",
+                            f"the log of step {node} of {job} #{number}")
+    print_tail(data["text"], lines)
+
+
+def run_tests(jenkins, job, build="last"):
+    tree = "failCount,skipCount,passCount,suites[cases[className,name,status,errorDetails,age]]"
+    data = jenkins.json(f"{build_path(job, build)}/testReport/api/json?tree={tree}")
+    failures = [without_empty({
+        "test": f"{case.get('className')}.{case.get('name')}",
+        "failing_for": case.get("age"),
+        "error": (case.get("errorDetails") or "").strip()[:500],
+    }) for suite in data.get("suites") or [] for case in suite.get("cases") or []
+        if case.get("status") in ("FAILED", "REGRESSION")]
+    show(without_empty({
+        "job": job,
+        "failed": data.get("failCount"),
+        "skipped": data.get("skipCount"),
+        "passed": data.get("passCount"),
+        "not_shown": max(0, len(failures) - FAILURES_SHOWN),
+        "failures": failures[:FAILURES_SHOWN],
+    }), "failures")
+
+
+def run_log(jenkins, job, build="last", lines=200):
+    number = build_number(jenkins, job, build)
+    print_tail(jenkins.log(f"{job_path(job)}/{number}/consoleText", f"the log of {job} #{number}"), lines)
+
+
+def run_queue(jenkins):
+    data = jenkins.json("/queue/api/json?tree=items[task[name,url],why,inQueueSince,stuck,blocked]")
+    items = [without_empty({
+        "job": job_name((item.get("task") or {}).get("url")) or (item.get("task") or {}).get("name"),
+        "waiting_since": when(item.get("inQueueSince")),
+        "why": item.get("why"),
+        "stuck": item.get("stuck") or None,
+        "blocked": item.get("blocked") or None,
+    }) for item in data.get("items") or []]
+    show({"count": len(items), "items": items}, "items")
+
+
+def run_raw(jenkins, target):
+    path = target.partition("?")[0]
+    if path.endswith("/consoleText"):
+        print(jenkins.log(target, f"the log at {path}"))
+    elif path.endswith("/wfapi/log"):
+        show(jenkins.step_log(target, f"the log at {path}"))
+    else:
+        show(jenkins.json(target))
+
+
+def parse_count(text, highest):
+    if not text.isdigit() or not 1 <= int(text) <= highest:
+        fail(f"count must be a number from 1 to {highest}")
+    return int(text)
+
+
+def parse_lines(text):
+    if text == "all":
+        return text
+    if not text.isdigit() or int(text) < 1:
+        fail("lines must be a number or all")
+    return int(text)
+
+
+def main(argv):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = argv[1:]
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip().replace("\n\nSetup and the token", f"\n\n{secret_alarm.HELP}\n\nSetup and the token"))
+        return
+    update_check = start_update_check()
+    jenkins = Jenkins()
+    command, rest = args[0], args[1:]
+    try:
+        if command == "jobs" and len(rest) <= 1:
+            run_jobs(jenkins, *rest)
+        elif command == "builds" and len(rest) in (1, 2):
+            run_builds(jenkins, rest[0], parse_count(rest[1], 100) if len(rest) == 2 else 10)
+        elif command in ("build", "stages", "tests") and len(rest) in (1, 2):
+            {"build": run_build, "stages": run_stages, "tests": run_tests}[command](jenkins, *rest)
+        elif command == "steplog" and len(rest) in (3, 4):
+            run_steplog(jenkins, *rest[:3], parse_lines(rest[3]) if len(rest) == 4 else 100)
+        elif command == "log" and len(rest) in (1, 2, 3):
+            run_log(jenkins, *rest[:2], *([parse_lines(rest[2])] if len(rest) == 3 else []))
+        elif command == "queue" and not rest:
+            run_queue(jenkins)
+        elif command.startswith("/") and not rest:
+            run_raw(jenkins, command)
+        else:
+            fail("unknown command or wrong number of arguments; run jenkins-api --help")
+        secret_alarm.finish()
+    finally:
+        report_update(*update_check)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
