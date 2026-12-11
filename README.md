@@ -77,3 +77,8 @@ Add the following to the `pom.xml`
 
 Spotless can be run with maven.
 Either by checking `mvn spotless:check` or by automatically correcting with `mvn spotless:apply`.
+
+## Key management
+
+How to handle API keys, tokens and passwords, on your own machine, around AI agents and in CI: see
+[docs/key-management.md](docs/key-management.md).
