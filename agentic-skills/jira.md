@@ -71,9 +71,10 @@ ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
 ln -s "$tools/agentic-skills/jira-api/jira-api" ~/.local/bin/jira-api
 ```
 
-For the extra Mac and Windows steps, the config file and how to keep the token safe, follow
-`agentic-skills/jira-api/README.md`. Let the user put the token in place themselves: do not ask for
-it, and do not handle it.
+For the extra Mac and Windows steps and the config file, follow
+`agentic-skills/jira-api/README.md`. For where to keep the token, point the user to
+`docs/key-management.md`. Let the user put the token in place themselves: do not ask for it, and do
+not handle it.
 
 To improve the skill or the script for everyone, change it in the tools repository with a pull
 request. Making your own version is fine too; then keeping its privacy limits is up to you.
