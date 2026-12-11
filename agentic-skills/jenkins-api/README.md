@@ -94,8 +94,7 @@ changed there, or taken out whole, without touching the rest.
   script console. Those places hold secrets by design. Not going there is not masking.
 - People show up by first name. Email addresses show up as `[email]`, and user ids and profile links
   are removed. That is privacy care, the same as in jira-api; it hides nothing that is broken.
-- The token comes from the script's environment, never from the command line, so it does not show
-  up in `ps`. It is only sent over https, and never along with a redirect.
+- The token is only sent over https, and never along with a redirect.
 
 ## What it does not do
 
@@ -142,32 +141,21 @@ MSYS=winsymlinks:nativestrict ln -s "$tools/agentic-skills/jenkins.md" ~/.claude
 `MSYS_NO_PATHCONV` stops Git Bash from turning `/job/...` into a Windows path. The other Windows notes
 in `../jira-api/README.md` apply here too.
 
-Then give it its settings (see the next section) and check it with `jenkins-api jobs`.
+Then set it up (see the next section) and check it with `jenkins-api jobs`.
 
 In Claude Code, allow the script without a prompt with `"Bash(jenkins-api:*)"` in `permissions.allow`.
 
-## The token
+## Settings
 
-Create one in Jenkins: open your user (top right), then Security, then API Token, then Add new token.
-Give it a name that says where it is used, like "jenkins-api on my laptop". Use one token per
-machine, so you can revoke one without breaking the others.
-
-The script reads its settings from its environment:
+The script reads its settings from the environment:
 
 - `JENKINS_URL`: your Jenkins, starting with `https://`.
 - `JENKINS_USER`: your Jenkins user id.
-- `JENKINS_API_TOKEN`: the token.
+- `JENKINS_API_TOKEN`: an API token. Make one in Jenkins: open your user (top right), then Security,
+  then API Token, then Add new token.
 
-How the token gets there is up to you. We suggest you keep it in your keychain or password manager
-and hand it to this script only, at the moment it runs, rather than export it in your shell profile
-where every program you start gets it. [The key management guide](../../docs/key-management.md)
-shows how on Mac, Linux and Windows.
-
-Agents should never print the token or their environment. The `jenkins` skill says so; say so in
-your own agent instructions too.
-
-Rotate it when it may have been seen, and from time to time: create a new one, put it in place, check
-it with `jenkins-api jobs`, then revoke the old one.
+For how to keep the token safe and get it into the environment, see the
+[key management guide](../../docs/key-management.md).
 
 ## Updates
 
