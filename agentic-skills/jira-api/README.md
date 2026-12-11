@@ -51,8 +51,7 @@ jira-api /rest/api/2/issue/AER-1234/assignee PUT '{"accountId": "..."}'
 - People show up by first name, also in changelogs and in mentions. Email addresses, avatars, time
   zones, locales and old user names are removed. The `accountId` stays: it tells people apart, and
   you need it to assign an issue. Names typed in comment text are not changed.
-- The token comes from the script's environment, never from the command line, so it does not show
-  up in `ps`. It is only sent over https, and never along with a redirect.
+- The token is only sent over https, and never along with a redirect.
 
 ## What it does not do
 
@@ -110,33 +109,21 @@ MSYS=winsymlinks:nativestrict ln -s "$tools/agentic-skills/jira.md" ~/.claude/co
   `@py -3 "C:\path\to\aerius\tools\agentic-skills\jira-api\jira-api" %*`, and give bodies as `@file`
   or `-`: inline JSON does not survive their quoting.
 
-Then give it its settings (see the next section) and check it with `jira-api /rest/api/2/myself`.
+Then set it up (see the next section) and check it with `jira-api /rest/api/2/myself`.
 
 In Claude Code, allow the script without a prompt with `"Bash(jira-api:*)"` in `permissions.allow`.
 
-## The token
+## Settings
 
-Create one at https://id.atlassian.com/manage-profile/security/api-tokens. Give it a name that says
-where it is used, like "jira-api on my laptop", and an expiry date. Use one token per machine, so you
-can revoke one without breaking the others.
-
-The script reads its settings from its environment:
+The script reads its settings from the environment:
 
 - `JIRA_EMAIL`: the email address of your Atlassian account.
-- `JIRA_API_TOKEN`: the token.
+- `JIRA_API_TOKEN`: an API token, made at
+  https://id.atlassian.com/manage-profile/security/api-tokens.
 - `JIRA_URL`, optional: your Jira site, by default `https://aerius.atlassian.net`.
 
-How the token gets there is up to you. We suggest you keep it in your keychain or password manager
-and hand it to this script only, at the moment it runs, rather than export it in your shell profile
-where every program you start gets it. [The key management guide](../../docs/key-management.md)
-shows how on Mac, Linux and Windows.
-
-Agents should never print the token or their environment. The `jira` skill says so; say so in your
-own agent instructions too.
-
-Rotate it when it may have been seen (printed in a log or transcript, pasted somewhere, a lost
-laptop) and before it expires: create a new one, put it in place, check it with
-`jira-api /rest/api/2/myself`, then revoke the old one.
+For how to keep the token safe and get it into the environment, see the
+[key management guide](../../docs/key-management.md).
 
 ## Updates
 

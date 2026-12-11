@@ -36,7 +36,7 @@ Then give a short summary of each issue:
 
 - Use `jira-api` for everything in Jira. Do not reach Jira any other way: not with `curl`, not
   through a browser or an Atlassian connector. Those skip the AER-only limit.
-- Never print the token or the environment (`env`, `printenv`).
+- Never print the token.
 - If `jira-api` refuses a call (exit code 2), tell the user what was refused and stop. Do not look
   for a way around it.
 - `{"hidden": "issue outside AER", "key": ...}` stands for an issue in another project, such as a
@@ -71,9 +71,8 @@ ln -s "$tools/agentic-skills/jira.md" ~/.claude/commands/jira.md
 ln -s "$tools/agentic-skills/jira-api/jira-api" ~/.local/bin/jira-api
 ```
 
-For the extra Mac and Windows steps, follow `agentic-skills/jira-api/README.md`. For how to give the
-script its token, point the user to `docs/key-management.md`. Let the user put the token in place themselves: do not ask for it, and do
-not handle it.
+For the extra Mac and Windows steps and the token, follow `agentic-skills/jira-api/README.md`. Let
+the user put the token in place themselves: do not ask for it, and do not handle it.
 
 To improve the skill or the script for everyone, change it in the tools repository with a pull
 request. Making your own version is fine too; then keeping its privacy limits is up to you.
