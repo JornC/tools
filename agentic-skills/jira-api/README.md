@@ -126,16 +126,9 @@ Create one at https://id.atlassian.com/manage-profile/security/api-tokens. Give 
 where it is used, like "jira-api on my laptop", and an expiry date. Use one token per machine, so you
 can revoke one without breaking the others.
 
-Keep it in one of two places.
-
-The config file, `~/.config/jira-api/config`. The script refuses to run if others can read it.
-
-```
-JIRA_EMAIL=you@example.com
-JIRA_API_TOKEN=...
-```
-
-Or your system keychain. The config then holds the command that prints the token:
+Keep it in your system keychain or password manager, not in a file. The config file,
+`~/.config/jira-api/config`, holds the command that prints it. The script refuses to run if others
+can read the config.
 
 ```
 JIRA_EMAIL=you@example.com
@@ -146,17 +139,27 @@ JIRA_API_TOKEN_COMMAND=security find-generic-password -a "$USER" -s jira-api -w
   token), and use the command above.
 - Linux with GNOME Keyring or KWallet: store it with `secret-tool store --label=jira-api service jira-api`,
   and use `JIRA_API_TOKEN_COMMAND=secret-tool lookup service jira-api`.
-- Windows has no built-in command that prints a stored secret; use the file there.
+- Windows (not tested yet): install the PowerShell modules `Microsoft.PowerShell.SecretManagement`
+  and `Microsoft.PowerShell.SecretStore`, and register the store once with
+  `Register-SecretVault -Name SecretStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault`.
+  Store the token with `Set-Secret jira-api`, and use
+  `JIRA_API_TOKEN_COMMAND=powershell -NoProfile -Command "Get-Secret jira-api -AsPlainText"`. The
+  store asks for its own password once per PowerShell session by default, which the script cannot
+  answer. Turn that off with `Set-SecretStoreConfiguration -Authentication None`; the store then
+  opens for any program that runs as you, like an unlocked keychain.
+- Any other command that prints the token works too, such as a password manager's (`op read ...`).
+  [The key management guide](../../docs/key-management.md) lists more.
 
 A keychain keeps the token encrypted on disk. It does not stop a program that runs as you from
 asking for it.
 
 Where it does not go:
 
+- The config file itself: anything that reads the file, an agent included, then has the token.
 - Shell profiles (`~/.bashrc`, `~/.zshrc`, `~/.profile`), the `env` block of
   `~/.claude/settings.json`, or a `.env` file. From there every program you start gets it, and a
   tool that prints its environment puts it in a log or an agent transcript. If it is there now,
-  move it to the config file and remove it there.
+  move it to your keychain and remove it there.
 - A chat, a prompt, a ticket, a commit or a screenshot.
 - An agent's output: agents should never read the config file or print the token. The `jira` skill
   says so; say so in your own agent instructions too.

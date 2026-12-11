@@ -154,8 +154,8 @@ def read_config():
             config[name.strip()] = unquote(value.strip())
     if not config.get("JIRA_EMAIL"):
         fail(f"JIRA_EMAIL is not set in {path}")
-    if bool(config.get("JIRA_API_TOKEN")) == bool(config.get("JIRA_API_TOKEN_COMMAND")):
-        fail(f"set either JIRA_API_TOKEN or JIRA_API_TOKEN_COMMAND in {path}")
+    if not config.get("JIRA_API_TOKEN_COMMAND"):
+        fail(f"JIRA_API_TOKEN_COMMAND is not set in {path}")
     url = config.get("JIRA_URL", DEFAULT_URL).rstrip("/")
     if not url.startswith("https://"):
         fail("JIRA_URL must start with https://")
@@ -163,8 +163,6 @@ def read_config():
 
 
 def read_token(config):
-    if config.get("JIRA_API_TOKEN"):
-        return config["JIRA_API_TOKEN"]
     result = subprocess.run(config["JIRA_API_TOKEN_COMMAND"], shell=True, stdout=subprocess.PIPE, text=True)
     token = result.stdout.strip()
     if result.returncode or not token:
