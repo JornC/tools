@@ -47,8 +47,6 @@ import http.client
 import json
 import os
 import re
-import stat
-import subprocess
 import sys
 import threading
 import time
@@ -151,47 +149,14 @@ def report_update(thread, found):
               file=sys.stderr)
 
 
-def unquote(value):
-    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" and value[0] not in value[1:-1]:
-        return value[1:-1]
-    return value
-
-
 def read_config():
-    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "jenkins-api" / "config"
-    if not path.is_file():
-        fail(f"missing {path} (see the README)")
-    # Windows has no owner-only mode bits; there the user profile folder keeps the file private.
-    if os.name != "nt" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-        fail(f"{path} must be private: chmod 600 {path}")
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        fail(f"{path} must be saved as UTF-8")
-    config = {}
-    for line in text.splitlines():
-        name, sep, value = line.partition("=")
-        if sep and not name.strip().startswith("#"):
-            config[name.strip()] = unquote(value.strip())
-    for name in ("JENKINS_URL", "JENKINS_USER"):
-        if not config.get(name):
-            fail(f"{name} is not set in {path}")
-    if bool(config.get("JENKINS_API_TOKEN")) == bool(config.get("JENKINS_API_TOKEN_COMMAND")):
-        fail(f"set either JENKINS_API_TOKEN or JENKINS_API_TOKEN_COMMAND in {path}")
-    url = config["JENKINS_URL"].rstrip("/")
+    for name in ("JENKINS_URL", "JENKINS_USER", "JENKINS_API_TOKEN"):
+        if not os.environ.get(name):
+            fail(f"{name} is not set in the environment (see the README)")
+    url = os.environ["JENKINS_URL"].rstrip("/")
     if not url.startswith("https://"):
         fail("JENKINS_URL must start with https://")
-    return {"url": url, "user": config["JENKINS_USER"], "token": read_token(config)}
-
-
-def read_token(config):
-    if config.get("JENKINS_API_TOKEN"):
-        return config["JENKINS_API_TOKEN"]
-    result = subprocess.run(config["JENKINS_API_TOKEN_COMMAND"], shell=True, stdout=subprocess.PIPE, text=True)
-    token = result.stdout.strip()
-    if result.returncode or not token:
-        fail(f"JENKINS_API_TOKEN_COMMAND gave no token (exit code {result.returncode})")
-    return token
+    return {"url": url, "user": os.environ["JENKINS_USER"], "token": os.environ["JENKINS_API_TOKEN"]}
 
 
 def check_route(path):

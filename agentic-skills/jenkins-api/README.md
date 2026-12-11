@@ -94,14 +94,13 @@ changed there, or taken out whole, without touching the rest.
   script console. Those places hold secrets by design. Not going there is not masking.
 - People show up by first name. Email addresses show up as `[email]`, and user ids and profile links
   are removed. That is privacy care, the same as in jira-api; it hides nothing that is broken.
-- The token is not read from the environment, so it is not passed on to every program the agent
-  starts. It is never on the command line either, so it does not show up in `ps`. It is only sent
-  over https, and never along with a redirect.
+- The token comes from the script's environment, never from the command line, so it does not show
+  up in `ps`. It is only sent over https, and never along with a redirect.
 
 ## What it does not do
 
 It is a guard rail, not a wall. The token can do everything your Jenkins account can, and an agent
-that reads the config file can use it directly. If you need a wall, use a Jenkins account that can
+that gets hold of it can use it directly. If you need a wall, use a Jenkins account that can
 only read.
 
 Other ways to reach Jenkins skip all of this: a browser extension, `curl` with the token, the Jenkins
@@ -122,10 +121,9 @@ Linux and Mac:
 
 ```bash
 tools=/path/to/aerius/tools
-mkdir -p ~/.local/bin ~/.claude/commands ~/.config/jenkins-api
+mkdir -p ~/.local/bin ~/.claude/commands
 ln -s "$tools/agentic-skills/jenkins-api/jenkins-api" ~/.local/bin/jenkins-api
 ln -s "$tools/agentic-skills/jenkins.md" ~/.claude/commands/jenkins.md
-touch ~/.config/jenkins-api/config && chmod 600 ~/.config/jenkins-api/config
 ```
 
 The Mac notes in `../jira-api/README.md` apply here too (`~/.local/bin` on the PATH, Python and its
@@ -135,17 +133,16 @@ Windows (in Git Bash, which Claude Code uses there; these steps are not tested y
 
 ```bash
 tools=/c/path/to/aerius/tools
-mkdir -p ~/bin ~/.claude/commands ~/.config/jenkins-api
+mkdir -p ~/bin ~/.claude/commands
 printf '#!/bin/sh\nexport MSYS_NO_PATHCONV=1\nexec py -3 "%s" "$@"\n' \
   "$(cygpath -m "$tools/agentic-skills/jenkins-api/jenkins-api")" > ~/bin/jenkins-api
 MSYS=winsymlinks:nativestrict ln -s "$tools/agentic-skills/jenkins.md" ~/.claude/commands/jenkins.md
-touch ~/.config/jenkins-api/config
 ```
 
 `MSYS_NO_PATHCONV` stops Git Bash from turning `/job/...` into a Windows path. The other Windows notes
 in `../jira-api/README.md` apply here too.
 
-Then fill in the config (see the next section) and check it with `jenkins-api jobs`.
+Then give it its settings (see the next section) and check it with `jenkins-api jobs`.
 
 In Claude Code, allow the script without a prompt with `"Bash(jenkins-api:*)"` in `permissions.allow`.
 
@@ -155,20 +152,18 @@ Create one in Jenkins: open your user (top right), then Security, then API Token
 Give it a name that says where it is used, like "jenkins-api on my laptop". Use one token per
 machine, so you can revoke one without breaking the others.
 
-Put it in the config file, `~/.config/jenkins-api/config`. The script refuses to run if others can
-read the config. Give it the token itself (`JENKINS_API_TOKEN=...`) or, better, a command that
-prints it from your keychain or password manager:
+The script reads its settings from its environment:
 
-```
-JENKINS_URL=https://jenkins.example.org
-JENKINS_USER=your-jenkins-user-id
-JENKINS_API_TOKEN_COMMAND=security find-generic-password -a "$USER" -s jenkins-api -w
-```
+- `JENKINS_URL`: your Jenkins, starting with `https://`.
+- `JENKINS_USER`: your Jenkins user id.
+- `JENKINS_API_TOKEN`: the token.
 
-[The key management guide](../../docs/key-management.md) shows how to store a key on Mac, Linux and
-Windows, and where keys should not go.
+How the token gets there is up to you. We suggest you keep it in your keychain or password manager
+and hand it to this script only, at the moment it runs, rather than export it in your shell profile
+where every program you start gets it. [The key management guide](../../docs/key-management.md)
+shows how on Mac, Linux and Windows.
 
-Agents should never read the config file or print the token. The `jenkins` skill says so; say so in
+Agents should never print the token or their environment. The `jenkins` skill says so; say so in
 your own agent instructions too.
 
 Rotate it when it may have been seen, and from time to time: create a new one, put it in place, check
@@ -181,7 +176,7 @@ aerius/tools main on GitHub, and compares them with the local files. This happen
 next to the Jenkins call, so it rarely adds any wait. If GitHub has not answered within half a second
 after the Jenkins call, the script skips the check without a word. If a file differs, it still runs,
 and tells the agent on stderr to ask you for an update. A copy you changed on purpose gets the same
-note; ignore it then. The request to GitHub carries nothing from Jenkins or your config.
+note; ignore it then. The request to GitHub carries nothing from Jenkins or your settings.
 
 ## Allowed calls
 
