@@ -176,8 +176,8 @@ def read_config():
     for name in ("JENKINS_URL", "JENKINS_USER"):
         if not config.get(name):
             fail(f"{name} is not set in {path}")
-    if not config.get("JENKINS_API_TOKEN_COMMAND"):
-        fail(f"JENKINS_API_TOKEN_COMMAND is not set in {path}")
+    if bool(config.get("JENKINS_API_TOKEN")) == bool(config.get("JENKINS_API_TOKEN_COMMAND")):
+        fail(f"set either JENKINS_API_TOKEN or JENKINS_API_TOKEN_COMMAND in {path}")
     url = config["JENKINS_URL"].rstrip("/")
     if not url.startswith("https://"):
         fail("JENKINS_URL must start with https://")
@@ -185,6 +185,8 @@ def read_config():
 
 
 def read_token(config):
+    if config.get("JENKINS_API_TOKEN"):
+        return config["JENKINS_API_TOKEN"]
     result = subprocess.run(config["JENKINS_API_TOKEN_COMMAND"], shell=True, stdout=subprocess.PIPE, text=True)
     token = result.stdout.strip()
     if result.returncode or not token:

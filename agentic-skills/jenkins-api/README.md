@@ -155,9 +155,9 @@ Create one in Jenkins: open your user (top right), then Security, then API Token
 Give it a name that says where it is used, like "jenkins-api on my laptop". Use one token per
 machine, so you can revoke one without breaking the others.
 
-Keep it in your system keychain or password manager, not in a file. The config file,
-`~/.config/jenkins-api/config`, holds the command that prints it. The script refuses to run if
-others can read the config.
+Put it in the config file, `~/.config/jenkins-api/config`. The script refuses to run if others can
+read the config. Give it the token itself (`JENKINS_API_TOKEN=...`) or, better, a command that
+prints it from your keychain or password manager:
 
 ```
 JENKINS_URL=https://jenkins.example.org
@@ -165,20 +165,11 @@ JENKINS_USER=your-jenkins-user-id
 JENKINS_API_TOKEN_COMMAND=security find-generic-password -a "$USER" -s jenkins-api -w
 ```
 
-- Mac: store it with `security add-generic-password -a "$USER" -s jenkins-api -w` (it asks for the
-  token), and use the command above.
-- Linux with GNOME Keyring or KWallet: store it with
-  `secret-tool store --label=jenkins-api service jenkins-api`, and use
-  `JENKINS_API_TOKEN_COMMAND=secret-tool lookup service jenkins-api`.
-- Windows (not tested yet): store it with `Set-Secret jenkins-api`, and use
-  `JENKINS_API_TOKEN_COMMAND=powershell -NoProfile -Command "Get-Secret jenkins-api -AsPlainText"`.
-  The module setup and the store password are covered in `../jira-api/README.md`.
-- Any other command that prints the token works too, such as a password manager's (`op read ...`).
-  [The key management guide](../../docs/key-management.md) lists more.
+[The key management guide](../../docs/key-management.md) shows how to store a key on Mac, Linux and
+Windows, and where keys should not go.
 
-Where it does not go: the config file itself, shell profiles, the `env` block of
-`~/.claude/settings.json`, a `.env` file, a chat, a ticket, a commit or a screenshot. Agents should never read the config file or print the
-token. The reasons are the same as for jira-api; see `../jira-api/README.md`.
+Agents should never read the config file or print the token. The `jenkins` skill says so; say so in
+your own agent instructions too.
 
 Rotate it when it may have been seen, and from time to time: create a new one, put it in place, check
 it with `jenkins-api jobs`, then revoke the old one.

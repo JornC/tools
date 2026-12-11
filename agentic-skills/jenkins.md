@@ -83,9 +83,9 @@ ln -s "$tools/agentic-skills/jenkins.md" ~/.claude/commands/jenkins.md
 ln -s "$tools/agentic-skills/jenkins-api/jenkins-api" ~/.local/bin/jenkins-api
 ```
 
-For Windows, the config file and how to keep the token safe, follow
-`agentic-skills/jenkins-api/README.md`. Let the user put the token in place themselves: do not ask
-for it, and do not handle it.
+For Windows and the config file, follow `agentic-skills/jenkins-api/README.md`. For where to keep
+the token, point the user to `docs/key-management.md`. Let the user put the token in place
+themselves: do not ask for it, and do not handle it.
 
 To improve the skill or the script for everyone, change it in the tools repository with a pull
 request. Making your own version is fine too; then keeping its limits is up to you.
